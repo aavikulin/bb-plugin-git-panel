@@ -16,10 +16,10 @@ test('commit and push act on the environment and report failures', async () => {
     git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
     git('remote', 'add', 'origin', remote);
     await writeFile(join(repo, 'file.txt'), 'one');
-    const processes = new Map(); let handler; let next = 0;
-    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; } }, sdk: { terminals: {
+    const processes = new Map(); let handler; let generate; let next = 0;
+    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; generate = handlers.generate_message; } }, sdk: { terminals: {
       async create({ start }) {
-        const id = String(++next), child = spawn(start.argv[0], start.argv.slice(1), { cwd: repo });
+        const id = String(++next), child = start.argv[0] === 'codex' ? spawn(process.execPath, ['-e', `console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Describe changes'}}))`]) : spawn(start.argv[0], start.argv.slice(1), { cwd: repo });
         const state = { child, chunks: [], done: false, code: null };
         processes.set(id, state);
         child.stdout.on('data', data => state.chunks.push(data)); child.stderr.on('data', data => state.chunks.push(data));
@@ -34,6 +34,8 @@ test('commit and push act on the environment and report failures', async () => {
     } } };
     plugin(bb);
     const args = { environmentId: 'env-test', message: 'First change', stage: true };
+    assert.equal((await generate({ environmentId: 'env-test', stage: true })).message, 'Describe changes');
+    await assert.rejects(generate({ environmentId: 'env-test', stage: false }), /Нет изменений/);
     await handler({ ...args, action: 'commit' });
     assert.equal(git('log', '-1', '--format=%s').trim(), 'First change');
     const branch = git('branch', '--show-current').trim();
