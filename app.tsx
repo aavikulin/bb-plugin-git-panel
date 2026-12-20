@@ -72,36 +72,5 @@ function GitPanel({ environment }: ExperimentalThreadContextCardProps) {
   </InfoSection>;
 }
 export default definePluginApp(app => {
-  app.contentScripts.register({
-    id: 'hide-native-commit-action',
-    mount() {
-      const hidden = new Map<HTMLElement, { value: string; priority: string }>();
-      const update = () => {
-        document.querySelectorAll<HTMLElement>('[data-thread-context-card-body]').forEach(body => {
-          const card = body.closest<HTMLElement>('.pointer-events-auto') ?? body.parentElement;
-          if (!card) return;
-          card.querySelectorAll<HTMLElement>('button').forEach(button => {
-            if ((button.textContent?.trim() !== 'Ask agent to commit' && button.getAttribute('aria-label') !== 'Ask agent to commit') || hidden.has(button)) return;
-            const parent = button.parentElement;
-            const target = parent && parent !== body && parent !== card && parent.children.length === 1 ? parent : button;
-            if (hidden.has(target)) return;
-            hidden.set(target, { value: target.style.getPropertyValue('display'), priority: target.style.getPropertyPriority('display') });
-            target.style.setProperty('display', 'none', 'important');
-          });
-        });
-      };
-      const observer = new MutationObserver(update);
-      observer.observe(document.body, { childList: true, subtree: true });
-      update();
-      return () => {
-        observer.disconnect();
-        hidden.forEach((previous, button) => {
-          if (previous.value) button.style.setProperty('display', previous.value, previous.priority);
-          else button.style.removeProperty('display');
-        });
-        hidden.clear();
-      };
-    },
-  });
   app.slots.experimental_threadContextCardSection({ id: 'git-actions', group: experimental_THREAD_INFO_SECTION_GROUPS.changes, component: GitPanel });
 });
