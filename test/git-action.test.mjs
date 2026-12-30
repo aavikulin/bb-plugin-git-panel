@@ -6,6 +6,38 @@ import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import plugin from '../dist/server.js';
 
+test('a non-Git folder has no push status and never starts a terminal', async () => {
+  const input = { environmentId: 'env-folder' };
+  let rpc;
+  let opened = 0;
+  plugin({
+    rpc: { register(_contract, handlers) { rpc = handlers; } },
+    sdk: {
+      environments: { async get(args) {
+        assert.deepEqual(args, input);
+        return { isGitRepo: false };
+      } },
+      terminals: { async create() {
+        opened++;
+        throw new Error('Unexpected terminal');
+      } },
+    },
+  });
+  assert.deepEqual(await rpc.push_status(input), { ahead: null });
+  await assert.rejects(rpc.generate_message({ ...input, stage: true }), /Git-репозиторий/);
+  await assert.rejects(rpc.git_action({ ...input, stage: true, action: 'push', message: '' }), /Git-репозиторий/);
+  assert.equal(opened, 0);
+});
+
+test('an environment lookup failure is not treated as a non-Git folder', async () => {
+  let rpc;
+  plugin({
+    rpc: { register(_contract, handlers) { rpc = handlers; } },
+    sdk: { environments: { async get() { throw new Error('Host unavailable'); } } },
+  });
+  await assert.rejects(rpc.push_status({ environmentId: 'env-offline' }), /Host unavailable/);
+});
+
 test('commit and push act on the environment and report failures', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bb-git-panel-'));
   const repo = join(root, 'repo'), remote = join(root, 'remote.git');
@@ -17,7 +49,9 @@ test('commit and push act on the environment and report failures', async () => {
     git('remote', 'add', 'origin', remote);
     await writeFile(join(repo, 'file.txt'), 'one');
     const processes = new Map(); let handler; let generate; let pushStatus; let next = 0;
-    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; generate = handlers.generate_message; pushStatus = handlers.push_status; } }, sdk: { terminals: {
+    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; generate = handlers.generate_message; pushStatus = handlers.push_status; } }, sdk: {
+      environments: { async get() { return { isGitRepo: true }; } },
+      terminals: {
       async create({ start }) {
         const id = String(++next), child = start.argv[0] === 'codex' ? spawn(process.execPath, ['-e', `console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify('feat: Describe changes\n\nExplain why the change exists.')}}}))`]) : spawn(start.argv[0], start.argv.slice(1), { cwd: repo });
         const state = { child, chunks: [], done: false, code: null };

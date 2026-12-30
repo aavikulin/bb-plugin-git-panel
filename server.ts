@@ -18,6 +18,15 @@ export const rpcContract = defineRpcContract({
 
 export default function plugin(bb: BbPluginApi) {
   const active = new Set<string>();
+  async function isRepository(environmentId: string) {
+    const environment = await bb.sdk.environments.get({ environmentId });
+    return environment.isGitRepo;
+  }
+  async function requireRepository(environmentId: string) {
+    if (!await isRepository(environmentId)) {
+      throw new Error('В текущей папке нет репозитория. Откройте Git-репозиторий.');
+    }
+  }
   async function command(environmentId: string, argv: string[]) {
     const terminal = await bb.sdk.terminals.create({ scope: { kind: 'environment', environmentId }, cols: 120, rows: 24, title: 'Git panel', start: { mode: 'argv', argv } });
     let output = '';
@@ -41,6 +50,7 @@ export default function plugin(bb: BbPluginApi) {
   const git = (environmentId: string, args: string[]) => command(environmentId, ['git', '--no-pager', '-c', 'color.ui=false', ...args]);
   bb.rpc.register(rpcContract, {
     push_status: async ({ environmentId }) => {
+      if (!await isRepository(environmentId)) return { ahead: null };
       const status = await git(environmentId, ['status', '--porcelain=v2', '--branch', '--untracked-files=no']);
       const match = status.match(/^# branch\.ab \+(\d+) -\d+\s*$/m);
       return { ahead: match ? Number(match[1]) : null };
@@ -49,6 +59,7 @@ export default function plugin(bb: BbPluginApi) {
       if (active.has(environmentId)) throw new Error('Операция уже выполняется.');
       active.add(environmentId);
       try {
+        await requireRepository(environmentId);
         const staged = await git(environmentId, ['diff', '--cached', '--no-ext-diff', '--']);
         const unstaged = stage ? await git(environmentId, ['diff', '--no-ext-diff', '--']) : '';
         const diff = [staged, unstaged].filter(Boolean).join('\n');
@@ -69,6 +80,7 @@ export default function plugin(bb: BbPluginApi) {
       active.add(environmentId);
       let committed = false;
       try {
+        await requireRepository(environmentId);
         if (action !== 'push') {
           if (!message.trim()) throw new Error('Введите сообщение коммита.');
           if (stage) await git(environmentId, ['add', '-A']);

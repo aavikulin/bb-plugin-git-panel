@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { definePluginApp, experimental_InfoSection as InfoSection, experimental_THREAD_INFO_SECTION_GROUPS, useRpc, type ExperimentalThreadContextCardProps } from '@get-bb/plugin-sdk/app';
+import { definePluginApp, experimental_InfoSection as InfoSection, experimental_THREAD_INFO_SECTION_GROUPS, experimental_useEnvironment as useEnvironment, useRpc, type ExperimentalThreadContextCardProps } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 
 function CommitIcon() {
@@ -11,20 +11,25 @@ function PushIcon() {
 }
 
 function GitPanel({ environment }: ExperimentalThreadContextCardProps) {
+  const { environment: workspace } = useEnvironment(environment?.id ?? '');
+  if (!workspace?.isGitRepo || workspace.id !== environment?.id) return null;
+  return <GitActions key={workspace.id} environmentId={workspace.id} />;
+}
+
+function GitActions({ environmentId }: { environmentId: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
-  const environmentId = environment?.id;
   const [ahead, setAhead] = useState<number | null>(null);
   useEffect(() => {
     setAhead(null);
-    if (!environmentId || busy) return;
+    if (busy) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const status = await rpc.call('push_status', { environmentId: environmentId! });
+        const status = await rpc.call('push_status', { environmentId });
         if (!cancelled) setAhead(status.ahead);
       } catch {
         if (!cancelled) setAhead(null);
@@ -35,21 +40,20 @@ function GitPanel({ environment }: ExperimentalThreadContextCardProps) {
     void refresh();
     return () => { cancelled = true; clearTimeout(timer); };
   }, [rpc, environmentId, busy]);
-  if (!environment) return null;
   async function generate() {
-    if (!environment || busy) return;
+    if (busy) return;
     setBusy(true); setResult('');
     try {
-      const response = await rpc.call('generate_message', { environmentId: environment.id, stage: true });
+      const response = await rpc.call('generate_message', { environmentId, stage: true });
       setMessage(response.message);
     } catch (error) { setResult(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
   async function run(action: 'commit' | 'commit_push' | 'push') {
-    if (!environment || busy) return;
+    if (busy) return;
     setBusy(true); setResult('');
     try {
-      const response = await rpc.call('git_action', { environmentId: environment.id, action, message, stage: true });
+      const response = await rpc.call('git_action', { environmentId, action, message, stage: true });
       setResult(response.message);
       if (action !== 'push') setMessage('');
     } catch (error) { setResult(error instanceof Error ? error.message : String(error)); }
