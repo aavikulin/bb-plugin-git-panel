@@ -48,8 +48,8 @@ test('commit and push act on the environment and report failures', async () => {
     git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
     git('remote', 'add', 'origin', remote);
     await writeFile(join(repo, 'file.txt'), 'one');
-    const processes = new Map(); let handler; let generate; let pushStatus; let next = 0;
-    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; generate = handlers.generate_message; pushStatus = handlers.push_status; } }, sdk: {
+    const processes = new Map(); let handler; let generate; let pushStatus; let pushDestination; let next = 0;
+    const bb = { rpc: { register(_contract, handlers) { handler = handlers.git_action; generate = handlers.generate_message; pushStatus = handlers.push_status; pushDestination = handlers.push_destination; } }, sdk: {
       environments: { async get() { return { isGitRepo: true }; } },
       terminals: {
       async create({ start }) {
@@ -75,7 +75,13 @@ test('commit and push act on the environment and report failures', async () => {
     assert.equal(git('log', '-1', '--format=%B').trim(), generated);
     assert.equal((await pushStatus({ environmentId: 'env-test' })).ahead, null);
     const branch = git('branch', '--show-current').trim();
-    git('push', '-u', 'origin', branch);
+    assert.deepEqual(await pushDestination({ environmentId: 'env-test' }), { branch, upstream: null, remotes: ['origin'], branches: [] });
+    await assert.rejects(handler({ ...args, action: 'push', destination: { localBranch: branch, remote: 'origin', branch: 'bad..name', setUpstream: true } }), /Некорректное имя/);
+    await assert.rejects(handler({ ...args, action: 'push', destination: { localBranch: 'other', remote: 'origin', branch, setUpstream: true } }), /ветка изменилась/);
+    await handler({ ...args, action: 'push', destination: { localBranch: branch, remote: 'origin', branch: 'temporary', setUpstream: false } });
+    assert.equal((await pushDestination({ environmentId: 'env-test' })).upstream, null);
+    await handler({ ...args, action: 'push', destination: { localBranch: branch, remote: 'origin', branch, setUpstream: true } });
+    assert.equal((await pushDestination({ environmentId: 'env-test' })).upstream, `origin/${branch}`);
     assert.equal((await pushStatus({ environmentId: 'env-test' })).ahead, 0);
     await writeFile(join(repo, 'ahead.txt'), 'ahead');
     git('add', 'ahead.txt'); git('commit', '-m', 'Ahead');

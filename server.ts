@@ -6,12 +6,16 @@ export const rpcContract = defineRpcContract({
     input: z.object({ environmentId: z.string().min(1) }),
     output: z.object({ ahead: z.number().int().nonnegative().nullable() }),
   },
+  push_destination: {
+    input: z.object({ environmentId: z.string().min(1) }),
+    output: z.object({ branch: z.string(), upstream: z.string().nullable(), remotes: z.array(z.string()), branches: z.array(z.string()) }),
+  },
   generate_message: {
     input: z.object({ environmentId: z.string().min(1), stage: z.boolean() }),
     output: z.object({ message: z.string() }),
   },
   git_action: {
-    input: z.object({ environmentId: z.string().min(1), action: z.enum(['commit', 'commit_push', 'push']), message: z.string().max(4000), stage: z.boolean() }),
+    input: z.object({ environmentId: z.string().min(1), action: z.enum(['commit', 'commit_push', 'push']), message: z.string().max(4000), stage: z.boolean(), destination: z.object({ localBranch: z.string().min(1), remote: z.string().min(1), branch: z.string().min(1), setUpstream: z.boolean() }).optional() }),
     output: z.object({ message: z.string() }),
   },
 });
@@ -55,6 +59,16 @@ export default function plugin(bb: BbPluginApi) {
       const match = status.match(/^# branch\.ab \+(\d+) -\d+\s*$/m);
       return { ahead: match ? Number(match[1]) : null };
     },
+    push_destination: async ({ environmentId }) => {
+      await requireRepository(environmentId);
+      const status = await git(environmentId, ['status', '--porcelain=v2', '--branch', '--untracked-files=no']);
+      const branch = status.match(/^# branch\.head (.+)$/m)?.[1];
+      if (!branch || branch === '(detached)') throw new Error('Для отправки выберите локальную ветку.');
+      const upstream = status.match(/^# branch\.upstream (.+)$/m)?.[1] ?? null;
+      const remotes = (await git(environmentId, ['remote'])).split('\n').filter(Boolean);
+      const branches = (await git(environmentId, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/remotes'])).split('\n').filter(name => name && !name.endsWith('/HEAD'));
+      return { branch, upstream, remotes, branches };
+    },
     generate_message: async ({ environmentId, stage }) => {
       if (active.has(environmentId)) throw new Error('Операция уже выполняется.');
       active.add(environmentId);
@@ -75,12 +89,20 @@ export default function plugin(bb: BbPluginApi) {
         return { message };
       } finally { active.delete(environmentId); }
     },
-    git_action: async ({ environmentId, action, message, stage }) => {
+    git_action: async ({ environmentId, action, message, stage, destination }) => {
       if (active.has(environmentId)) throw new Error('Операция Git уже выполняется.');
       active.add(environmentId);
       let committed = false;
       try {
         await requireRepository(environmentId);
+        if (action !== 'commit' && destination) {
+          const current = await git(environmentId, ['branch', '--show-current']);
+          if (current !== destination.localBranch) throw new Error('Текущая ветка изменилась. Выберите назначение заново.');
+          const remotes = (await git(environmentId, ['remote'])).split('\n');
+          if (!remotes.includes(destination.remote)) throw new Error('Удалённый репозиторий не найден.');
+          try { await git(environmentId, ['check-ref-format', `refs/heads/${destination.branch}`]); }
+          catch { throw new Error('Некорректное имя удалённой ветки.'); }
+        }
         if (action !== 'push') {
           if (!message.trim()) throw new Error('Введите сообщение коммита.');
           if (stage) await git(environmentId, ['add', '-A']);
@@ -88,7 +110,7 @@ export default function plugin(bb: BbPluginApi) {
           committed = true;
         }
         if (action !== 'commit') {
-          try { await git(environmentId, ['-c', 'credential.interactive=never', 'push']); }
+          try { await git(environmentId, ['-c', 'credential.interactive=never', 'push', ...(destination ? [...(destination.setUpstream ? ['--set-upstream'] : []), '--', destination.remote, `HEAD:refs/heads/${destination.branch}`] : [])]); }
           catch (error) { throw new Error(`${committed ? 'Коммит создан, но отправить его не удалось: ' : ''}${error instanceof Error ? error.message : String(error)}`); }
         }
         return { message: action === 'commit' ? 'Коммит создан.' : action === 'push' ? 'Изменения отправлены.' : 'Коммит создан и отправлен.' };
